@@ -1,0 +1,17 @@
+# Output data
+linkedin_saved_posts.json
+reader_progress.json
+saved_posts/
+debug_page.html
+
+# Logs
+*.log
+
+# Python
+__pycache__/
+*.pyc
+.venv/
+venv/
+
+# OS
+.DS_Store
