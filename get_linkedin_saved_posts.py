@@ -9,12 +9,14 @@ import asyncio
 import json
 import os
 import logging
+import random
 from datetime import datetime
 from playwright.async_api import async_playwright
 
 # Configuration
 OUTPUT_FILE = "linkedin_saved_posts.json"
 ERROR_LOG = "failed_posts.log"
+BROWSER_PROFILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), ".browser_profile")
 HEADLESS = False
 SCROLL_PAUSE = 3
 SAVE_EVERY = 50
@@ -56,20 +58,24 @@ def save_progress(posts):
         f.write(data.encode('utf-8', errors='surrogateescape').decode('utf-8', errors='replace'))
 
 
-async def login(page):
-    """Open LinkedIn login and wait for manual login"""
-    print("\n" + "=" * 60)
-    print("MANUAL LOGIN REQUIRED")
-    print("=" * 60)
-    print("1. Login with your credentials in the browser")
-    print("2. Complete any 2FA/CAPTCHA if required")
-    print("3. Once you see your LinkedIn feed, press ENTER here")
-    print("=" * 60 + "\n")
+async def ensure_logged_in(page):
+    """Check if already logged in via persistent session, prompt only if needed"""
+    await page.goto("https://www.linkedin.com/feed/", wait_until="domcontentloaded")
+    await asyncio.sleep(3)
 
-    await page.goto("https://www.linkedin.com/login", wait_until="domcontentloaded")
-    input("Press ENTER after you've logged in successfully...")
-    await asyncio.sleep(2)
-    print("✅ Continuing...\n")
+    if "/login" in page.url or "/checkpoint" in page.url:
+        print("\n" + "=" * 60)
+        print("MANUAL LOGIN REQUIRED (one-time, session will be saved)")
+        print("=" * 60)
+        print("1. Login with your credentials in the browser")
+        print("2. Complete any 2FA/CAPTCHA if required")
+        print("3. Once you see your LinkedIn feed, press ENTER here")
+        print("=" * 60 + "\n")
+        input("Press ENTER after you've logged in successfully...")
+        await asyncio.sleep(2)
+    else:
+        print("✅ Already logged in via saved session")
+    print()
 
 
 async def scrape_saved_posts(page):
@@ -90,7 +96,7 @@ async def scrape_saved_posts(page):
 
     while no_new_posts_count < 5:
         await page.evaluate("window.scrollTo(0, document.body.scrollHeight)")
-        await asyncio.sleep(SCROLL_PAUSE)
+        await asyncio.sleep(SCROLL_PAUSE + random.uniform(1, 3))
 
         # Try clicking "Show more results" button
         try:
@@ -103,7 +109,7 @@ async def scrape_saved_posts(page):
             pass
 
         await page.evaluate("window.scrollTo(0, document.body.scrollHeight)")
-        await asyncio.sleep(SCROLL_PAUSE)
+        await asyncio.sleep(SCROLL_PAUSE + random.uniform(1, 3))
 
         # Extract posts with date info
         posts = await page.evaluate("""
@@ -231,23 +237,23 @@ async def scrape_saved_posts(page):
 
 async def main():
     async with async_playwright() as p:
-        print("Launching Firefox browser...")
-        browser = await p.firefox.launch(headless=HEADLESS)
-        context = await browser.new_context(
+        print("Launching Firefox browser (persistent profile)...")
+        context = await p.firefox.launch_persistent_context(
+            BROWSER_PROFILE,
+            headless=HEADLESS,
             viewport={'width': 1920, 'height': 1080},
             locale='en-US'
         )
-        page = await context.new_page()
+        page = context.pages[0] if context.pages else await context.new_page()
         print("Browser ready!\n")
 
         try:
-            await login(page)
+            await ensure_logged_in(page)
             posts = await scrape_saved_posts(page)
             print(f"📄 Data saved to: {OUTPUT_FILE}")
 
         except Exception as e:
             print(f"❌ Error: {e}")
-            # Save whatever we have so far
             try:
                 existing, _ = load_existing_data()
                 if existing:
@@ -263,7 +269,7 @@ async def main():
             except:
                 pass
         finally:
-            await browser.close()
+            await context.close()
 
 
 if __name__ == "__main__":

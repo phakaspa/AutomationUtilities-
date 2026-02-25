@@ -11,6 +11,7 @@ import json
 import os
 import re
 import logging
+import random
 from datetime import datetime
 from playwright.async_api import async_playwright
 
@@ -19,6 +20,7 @@ INPUT_FILE = "linkedin_saved_posts.json"
 OUTPUT_DIR = "saved_posts"
 PROGRESS_FILE = "reader_progress.json"
 ERROR_LOG = "reader_errors.log"
+BROWSER_PROFILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), ".browser_profile")
 HEADLESS = False
 DELAY_BETWEEN_POSTS = 2  # seconds
 PARALLEL_TABS = 3  # Number of concurrent tabs (3-5 recommended)
@@ -72,20 +74,24 @@ def load_saved_posts():
     return posts_with_urls
 
 
-async def login(page):
-    """Manual login - reused for entire session"""
-    print("\n" + "=" * 60)
-    print("MANUAL LOGIN (one time for all posts)")
-    print("=" * 60)
-    print("1. Login with your credentials")
-    print("2. Complete any 2FA/CAPTCHA")
-    print("3. Press ENTER here when done")
-    print("=" * 60 + "\n")
+async def ensure_logged_in(page):
+    """Check if already logged in via persistent session, prompt only if needed"""
+    await page.goto("https://www.linkedin.com/feed/", wait_until="domcontentloaded")
+    await asyncio.sleep(3)
 
-    await page.goto("https://www.linkedin.com/login", wait_until="domcontentloaded")
-    input("Press ENTER after you've logged in...")
-    await asyncio.sleep(2)
-    print("✅ Logged in. Starting post reader...\n")
+    if "/login" in page.url or "/checkpoint" in page.url:
+        print("\n" + "=" * 60)
+        print("MANUAL LOGIN (one-time, session will be saved)")
+        print("=" * 60)
+        print("1. Login with your credentials")
+        print("2. Complete any 2FA/CAPTCHA")
+        print("3. Press ENTER here when done")
+        print("=" * 60 + "\n")
+        input("Press ENTER after you've logged in...")
+        await asyncio.sleep(2)
+    else:
+        print("✅ Already logged in via saved session")
+    print()
 
 
 async def extract_post_content(page, post_url):
@@ -243,14 +249,15 @@ async def main():
         return
 
     async with async_playwright() as p:
-        browser = await p.firefox.launch(headless=HEADLESS)
-        context = await browser.new_context(
+        context = await p.firefox.launch_persistent_context(
+            BROWSER_PROFILE,
+            headless=HEADLESS,
             viewport={'width': 1920, 'height': 1080},
             locale='en-US'
         )
         # Login using first page
-        login_page = await context.new_page()
-        await login(login_page)
+        login_page = context.pages[0] if context.pages else await context.new_page()
+        await ensure_logged_in(login_page)
         await login_page.close()
 
         success = 0
@@ -286,7 +293,7 @@ async def main():
                     # Save after every single post completes
                     async with lock:
                         save_progress_file(done_urls)
-                    await asyncio.sleep(DELAY_BETWEEN_POSTS)
+                    await asyncio.sleep(DELAY_BETWEEN_POSTS + random.uniform(1, 4))
 
         # Process in batches
         batch_size = PARALLEL_TABS * 5
@@ -298,7 +305,7 @@ async def main():
             print(f"\n  💾 Progress saved ({success + failed}/{len(remaining)} processed)\n")
 
         save_progress_file(done_urls)
-        await browser.close()
+        await context.close()
 
     print(f"\n{'=' * 60}")
     print(f"✅ Done! Success: {success} | Failed: {failed}")

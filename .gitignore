@@ -1,3 +1,6 @@
+# Browser session
+.browser_profile/
+
 # Output data
 linkedin_saved_posts.json
 reader_progress.json
